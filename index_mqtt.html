@@ -1,0 +1,1319 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Student Attention Analyser on screen</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body { 
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    
+    .container {
+      max-width: 1100px;
+      width: 100%;
+      background: rgba(255, 255, 255, 0.95);
+      padding: 40px;
+      border-radius: 20px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+      backdrop-filter: blur(10px);
+    }
+    
+    h1 {
+      color: #333;
+      text-align: center;
+      margin-bottom: 10px;
+      font-size: 2.5rem;
+      font-weight: 700;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    .subtitle {
+      text-align: center;
+      color: #666;
+      margin-bottom: 30px;
+      font-size: 1.1rem;
+    }
+    
+    .status-badge {
+      display: inline-block;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+    
+    .status-badge.idle {
+      background-color: #e0e0e0;
+      color: #666;
+    }
+    
+    .status-badge.active {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      animation: pulse 2s ease-in-out infinite;
+    }
+    
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.8; }
+    }
+    
+    .controls {
+      display: flex;
+      gap: 15px;
+      margin-bottom: 25px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+    }
+    
+    .control-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    
+    .control-group label {
+      font-weight: 600;
+      color: #555;
+    }
+    
+    .controls input[type="text"] {
+      padding: 10px 15px;
+      border: 2px solid #ddd;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      width: 220px;
+      transition: all 0.3s;
+    }
+    
+    .controls input[type="text"]:focus {
+      outline: none;
+      border-color: #667eea;
+      box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+    }
+    
+    .controls input[type="number"] {
+      padding: 10px;
+      border: 2px solid #ddd;
+      border-radius: 8px;
+      width: 70px;
+      font-size: 0.95rem;
+      text-align: center;
+    }
+    
+    .btn {
+      padding: 12px 24px;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.3s;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+    }
+    
+    .btn-primary {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+    }
+    
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
+    }
+    
+    .btn-success {
+      background: linear-gradient(135deg, #56ab2f 0%, #a8e063 100%);
+      color: white;
+    }
+    
+    .btn-success:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(86, 171, 47, 0.4);
+    }
+    
+    .btn-danger {
+      background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%);
+      color: white;
+    }
+    
+    .btn-danger:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(235, 51, 73, 0.4);
+    }
+    
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none !important;
+    }
+    
+    #status {
+      background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 25px;
+      font-size: 0.95rem;
+      text-align: center;
+      color: #333;
+      font-weight: 500;
+      border-left: 4px solid #667eea;
+    }
+    
+    .main-content {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 30px;
+      align-items: start;
+    }
+    
+    @media (max-width: 768px) {
+      .main-content {
+        grid-template-columns: 1fr;
+      }
+    }
+    
+    #webcam-container {
+      position: relative;
+      background: #000;
+      border-radius: 15px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+    }
+    
+    #webcam-container canvas {
+      display: block;
+      width: 100%;
+      max-width: 400px;
+      height: auto;
+      border-radius: 15px;
+    }
+    
+    .predictions-section {
+      background: white;
+      padding: 25px;
+      border-radius: 15px;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+    }
+    
+    .predictions-section h2 {
+      color: #333;
+      margin-bottom: 20px;
+      font-size: 1.5rem;
+      text-align: center;
+    }
+    
+    #predTop {
+      font-weight: 700;
+      font-size: 1.8rem;
+      margin-bottom: 20px;
+      padding: 20px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      border-radius: 12px;
+      text-align: center;
+      box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
+    }
+    
+    #label-container {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    
+    #label-container div {
+      padding: 15px;
+      background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+      border-radius: 10px;
+      font-size: 1rem;
+      font-weight: 500;
+      color: #333;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      transition: all 0.3s;
+    }
+    
+    #label-container div:hover {
+      transform: translateX(5px);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+    }
+    
+    .prediction-bar {
+      height: 8px;
+      background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+      border-radius: 4px;
+      margin-top: 8px;
+      transition: width 0.3s ease;
+    }
+    
+    .loading {
+      text-align: center;
+      padding: 40px;
+      color: #666;
+      font-style: italic;
+    }
+    
+    .badge {
+      display: inline-block;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      margin: 5px;
+    }
+    
+    .badge.connected {
+      background: linear-gradient(135deg, #56ab2f 0%, #a8e063 100%);
+      color: white;
+    }
+    
+    .badge.disconnected {
+      background-color: #e0e0e0;
+      color: #666;
+    }
+    
+    .badge.running {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      animation: pulse 2s ease-in-out infinite;
+    }
+    
+    .badge.idle {
+      background-color: #e0e0e0;
+      color: #666;
+    }
+    
+    .alert-status {
+      padding: 15px;
+      border-radius: 10px;
+      font-size: 1rem;
+      font-weight: 600;
+      text-align: center;
+      margin: 10px 0;
+    }
+    
+    .alert-status.normal {
+      background: linear-gradient(135deg, #56ab2f 0%, #a8e063 100%);
+      color: white;
+    }
+    
+    .alert-status.warning {
+      background: linear-gradient(135deg, #f09819 0%, #edde5d 100%);
+      color: #333;
+    }
+    
+    .alert-status.alert {
+      background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%);
+      color: white;
+      animation: blink 1s ease-in-out infinite;
+    }
+    
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.7; }
+    }
+    
+    /* Timer and Session Controls */
+    .session-controls {
+      background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+      padding: 20px;
+      border-radius: 15px;
+      margin-bottom: 25px;
+      border-left: 4px solid #667eea;
+    }
+    
+    .session-controls h3 {
+      color: #333;
+      margin-bottom: 15px;
+      font-size: 1.2rem;
+    }
+    
+    .timer-display {
+      font-size: 2.5rem;
+      font-weight: 700;
+      text-align: center;
+      color: #667eea;
+      margin: 15px 0;
+      font-family: 'Courier New', monospace;
+    }
+    
+    .timer-display.running {
+      color: #56ab2f;
+      animation: pulse 2s ease-in-out infinite;
+    }
+    
+    .timer-display.ending {
+      color: #eb3349;
+      animation: blink 0.5s ease-in-out infinite;
+    }
+    
+    /* Dashboard Styles */
+    .dashboard {
+      display: none;
+      background: white;
+      padding: 30px;
+      border-radius: 15px;
+      margin-top: 25px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+    }
+    
+    .dashboard.active {
+      display: block;
+    }
+    
+    .dashboard h2 {
+      color: #333;
+      margin-bottom: 25px;
+      text-align: center;
+      font-size: 2rem;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 20px;
+      margin-bottom: 30px;
+    }
+    
+    .stat-card {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      padding: 25px;
+      border-radius: 12px;
+      color: white;
+      text-align: center;
+      box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
+    }
+    
+    .stat-card.success {
+      background: linear-gradient(135deg, #56ab2f 0%, #a8e063 100%);
+    }
+    
+    .stat-card.warning {
+      background: linear-gradient(135deg, #f09819 0%, #edde5d 100%);
+    }
+    
+    .stat-card.danger {
+      background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%);
+    }
+    
+    .stat-card h3 {
+      font-size: 0.9rem;
+      margin-bottom: 10px;
+      opacity: 0.9;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    
+    .stat-card .value {
+      font-size: 2.5rem;
+      font-weight: 700;
+      margin-bottom: 5px;
+    }
+    
+    .stat-card .label {
+      font-size: 0.85rem;
+      opacity: 0.8;
+    }
+    
+    .chart-section {
+      background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+      padding: 20px;
+      border-radius: 12px;
+      margin-bottom: 20px;
+    }
+    
+    .chart-section h3 {
+      color: #333;
+      margin-bottom: 15px;
+      font-size: 1.2rem;
+    }
+    
+    .distraction-list {
+      max-height: 300px;
+      overflow-y: auto;
+    }
+    
+    .distraction-item {
+      background: white;
+      padding: 15px;
+      margin-bottom: 10px;
+      border-radius: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+    }
+    
+    .distraction-item.peak {
+      border-left: 4px solid #eb3349;
+      background: linear-gradient(90deg, #ffe0e0 0%, white 100%);
+    }
+    
+    .session-summary {
+      background: white;
+      padding: 20px;
+      border-radius: 12px;
+      margin-bottom: 20px;
+    }
+    
+    .summary-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 12px 0;
+      border-bottom: 1px solid #e0e0e0;
+    }
+    
+    .summary-row:last-child {
+      border-bottom: none;
+    }
+    
+    .summary-label {
+      font-weight: 600;
+      color: #555;
+    }
+    
+    .summary-value {
+      color: #333;
+      font-weight: 500;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🤖 Student Attention Analyser on screen</h1>
+    <p class="subtitle">Real-time image classification using TensorFlow.js</p>
+    
+    <div style="text-align: center; margin-bottom: 20px;">
+      <span id="statusBadge" class="status-badge idle">● System Idle</span>
+    </div>
+    
+    <!-- Session Timer Controls -->
+    <div class="session-controls">
+      <h3>📊 Focus Session Tracker</h3>
+      <div class="controls" style="margin-bottom: 10px;">
+        <div class="control-group">
+          <label>Session Duration (minutes):</label>
+          <input id="sessionDuration" type="number" min="1" max="240" value="25" style="width: 80px; padding: 10px; border: 2px solid #ddd; border-radius: 8px;">
+        </div>
+        <div class="control-group">
+          <label>Distraction Threshold (seconds):</label>
+          <input id="distractionThreshold" type="number" min="10" max="120" value="30" style="width: 80px; padding: 10px; border: 2px solid #ddd; border-radius: 8px;">
+        </div>
+      </div>
+      <div class="timer-display" id="timerDisplay">00:00:00</div>
+      <div class="controls">
+        <button id="btnStartSession" class="btn btn-success" disabled>🎯 Start Focus Session</button>
+        <button id="btnStopSession" class="btn btn-danger" disabled>⏹️ Stop Session</button>
+        <button id="btnViewReport" class="btn btn-primary" disabled>📈 View Report</button>
+      </div>
+    </div>
+    
+    <div class="controls">
+      <div class="control-group">
+        <label>Model Path:</label>
+        <input id="modelPath" type="text" value="./my_model/" placeholder="Enter model path">
+      </div>
+      <button id="btnInit" class="btn btn-primary">Load Model</button>
+      <button id="btnStart" class="btn btn-success" disabled>Start Prediction</button>
+      <button id="btnStop" class="btn btn-danger" disabled>Stop</button>
+      <div class="control-group">
+        <label>FPS:</label>
+        <input id="fps" type="number" min="1" max="30" value="10">
+      </div>
+    </div>
+    
+    <div id="status">Ready to load model. Click "Load Model" to begin.</div>
+    
+    <div style="margin-bottom: 20px; text-align: center;">
+      <div id="alertStatus" class="alert-status normal">Status: Ready</div>
+
+    </div>
+    
+    <div class="main-content">
+      <div id="webcam-container">
+        <div class="loading">Camera feed will appear here</div>
+      </div>
+      
+      <div class="predictions-section">
+        <h2>Predictions</h2>
+        <div id="predTop">— No Predictions —</div>
+        <div id="label-container"></div>
+      </div>
+    </div>
+    
+    <!-- Analytics Dashboard -->
+    <div class="dashboard" id="dashboard">
+      <h2>📊 Attention Analytics Report</h2>
+      
+      <div class="stats-grid">
+        <div class="stat-card success">
+          <h3>Attention Capacity</h3>
+          <div class="value" id="statAttentionCapacity">0%</div>
+          <div class="label">Overall Focus Score</div>
+        </div>
+        <div class="stat-card danger">
+          <h3>Deviation Rate</h3>
+          <div class="value" id="statDeviationRate">0%</div>
+          <div class="label">Distraction Percentage</div>
+        </div>
+        <div class="stat-card warning">
+          <h3>Distraction Events</h3>
+          <div class="value" id="statDistractionCount">0</div>
+          <div class="label">Times Distracted (30s+)</div>
+        </div>
+        <div class="stat-card">
+          <h3>Session Duration</h3>
+          <div class="value" id="statSessionDuration">0m</div>
+          <div class="label">Total Time Tracked</div>
+        </div>
+      </div>
+      
+      <div class="session-summary">
+        <h3 style="margin-bottom: 15px; color: #333;">Session Summary</h3>
+        <div class="summary-row">
+          <span class="summary-label">Total Focused Time:</span>
+          <span class="summary-value" id="summaryFocusedTime">0m 0s</span>
+        </div>
+        <div class="summary-row">
+          <span class="summary-label">Total Distracted Time:</span>
+          <span class="summary-value" id="summaryDistractedTime">0m 0s</span>
+        </div>
+        <div class="summary-row">
+          <span class="summary-label">Average Focus Streak:</span>
+          <span class="summary-value" id="summaryAvgFocus">0m 0s</span>
+        </div>
+        <div class="summary-row">
+          <span class="summary-label">Longest Focus Streak:</span>
+          <span class="summary-value" id="summaryLongestFocus">0m 0s</span>
+        </div>
+      </div>
+      
+      <div class="chart-section">
+        <h3>🔴 Peak Distraction Periods</h3>
+        <div class="distraction-list" id="distractionList">
+          <p style="text-align: center; color: #666; padding: 20px;">No distraction events recorded</p>
+        </div>
+      </div>
+      
+      <div style="text-align: center; margin-top: 20px;">
+        <button id="btnCloseReport" class="btn btn-primary">Close Report</button>
+        <button id="btnDownloadReport" class="btn btn-success">💾 Download Report</button>
+      </div>
+    </div>
+  </div>
+
+<script type="text/javascript">
+  // ===== CONFIGURATION CONSTANTS =====
+  const CONFIG = {
+    THRESH: 0.80,           // 80% distracted threshold
+    HOLD_MS: 3000,          // 3 seconds hold time
+    LABEL_FOCUSED: 'focused',
+    LABEL_DISTRACTED: 'distracted',
+    DEFAULT_FPS: 10,
+    WEBCAM_WIDTH: 320,
+    WEBCAM_HEIGHT: 240,
+    DISTRACTION_THRESHOLD_MS: 30000, // 30 seconds default
+    CUMULATIVE_RESET_MS: 30000 // Reset cumulative after 30s of being focused
+  };
+
+  // ===== GLOBAL STATE =====
+  let model = null;
+  let webcam = null;
+  let labelContainer = null;
+  let maxPredictions = 0;
+  let rafId = null;
+  let running = false;
+  let lastFrameTime = 0;
+  
+  // Alert system state
+  let distractedStartTime = null;
+  let alertSent = false;
+  let lastDistractedProb = 0;
+  
+  // Session tracking state
+  let sessionActive = false;
+  let sessionStartTime = null;
+  let sessionEndTime = null;
+  let sessionDurationMs = 0;
+  let sessionTimerInterval = null;
+  let lastReportData = null;
+  
+  // Analytics tracking
+  let analytics = {
+    sessionStart: null,
+    sessionEnd: null,
+    totalFocusedMs: 0,
+    totalDistractedMs: 0,
+    distractionCount: 0,
+    cumulativeDistractedMs: 0, // Tracks cumulative distraction time
+    lastFocusedTime: null, // When user last became focused
+    currentState: 'focused', // 'focused' or 'distracted'
+    stateChangeTime: null, // When current state started
+    distractionEvents: [], // {startTime, duration, avgProb, isPeak}
+    focusStreaks: [], // {startTime, duration}
+    attentionSnapshots: [] // {timestamp, isDistracted, probability}
+  };
+
+  // ===== DOM ELEMENTS =====
+  const elements = {
+    modelPath: document.getElementById('modelPath'),
+    btnInit: document.getElementById('btnInit'),
+    btnStart: document.getElementById('btnStart'),
+    btnStop: document.getElementById('btnStop'),
+    fps: document.getElementById('fps'),
+    status: document.getElementById('status'),
+    predTop: document.getElementById('predTop'),
+    labelContainer: document.getElementById('label-container'),
+    webcamContainer: document.getElementById('webcam-container'),
+    alertStatus: document.getElementById('alertStatus'),
+    // Session controls
+    sessionDuration: document.getElementById('sessionDuration'),
+    distractionThreshold: document.getElementById('distractionThreshold'),
+    timerDisplay: document.getElementById('timerDisplay'),
+    btnStartSession: document.getElementById('btnStartSession'),
+    btnStopSession: document.getElementById('btnStopSession'),
+    btnViewReport: document.getElementById('btnViewReport'),
+    // Dashboard
+    dashboard: document.getElementById('dashboard'),
+    btnCloseReport: document.getElementById('btnCloseReport'),
+    btnDownloadReport: document.getElementById('btnDownloadReport')
+  };
+
+  // ===== EVENT LISTENERS =====
+  elements.btnInit.addEventListener('click', initModel);
+  elements.btnStart.addEventListener('click', startWebcam);
+  elements.btnStop.addEventListener('click', stopSystem);
+  elements.btnStartSession.addEventListener('click', startSession);
+  elements.btnStopSession.addEventListener('click', stopSession);
+  elements.btnViewReport.addEventListener('click', showDashboard);
+  elements.btnCloseReport.addEventListener('click', closeDashboard);
+  elements.btnDownloadReport.addEventListener('click', downloadReport);
+
+  // Set default values
+  elements.fps.value = CONFIG.DEFAULT_FPS;
+  elements.sessionDuration.value = 25;
+  elements.distractionThreshold.value = 30;
+
+  // ===== MODEL INITIALIZATION =====
+  async function initModel() {
+    const modelPath = elements.modelPath.value.trim() || './my_model/';
+    const modelURL = modelPath + 'model.json';
+    const metadataURL = modelPath + 'metadata.json';
+    
+    updateStatus('Loading model...');
+    
+    try {
+      model = await tmImage.load(modelURL, metadataURL);
+      maxPredictions = model.getTotalClasses();
+      
+      // Create webcam instance
+      webcam = new tmImage.Webcam(CONFIG.WEBCAM_WIDTH, CONFIG.WEBCAM_HEIGHT, true);
+      await webcam.setup();
+      
+      // Prepare prediction UI
+      elements.labelContainer.innerHTML = '';
+      for (let i = 0; i < maxPredictions; i++) {
+        const div = document.createElement('div');
+        div.innerText = 'Waiting for predictions...';
+        elements.labelContainer.appendChild(div);
+      }
+      labelContainer = elements.labelContainer;
+      
+      updateStatus(`Model loaded successfully! ${maxPredictions} classes detected.`);
+      elements.btnStart.disabled = false;
+      elements.btnStartSession.disabled = false;
+      elements.btnInit.disabled = true;
+      
+    } catch (err) {
+      console.error('Model loading error:', err);
+      updateStatus('Failed to load model. Check console and model path.');
+    }
+  }
+
+  // ===== WEBCAM CONTROL =====
+  async function startWebcam() {
+    if (!model || !webcam) {
+      updateStatus('Model not loaded');
+      return false;
+    }
+    
+    try {
+      await webcam.play();
+      elements.webcamContainer.innerHTML = '';
+      elements.webcamContainer.appendChild(webcam.canvas);
+      
+      running = true;
+      lastFrameTime = performance.now();
+      
+      // Reset alert system
+      distractedStartTime = null;
+      alertSent = false;
+      
+      requestAnimationFrame(inferenceLoop);
+      
+      updateStatus('Webcam active - Focus detection running');
+      elements.btnStop.disabled = false;
+      updateAlertStatus('normal', 'Status: Focus detection active');
+      
+      return true;
+    } catch (err) {
+      console.error('Webcam start error:', err);
+      updateStatus('Webcam error: Please allow camera access and try again');
+      return false;
+    }
+  }
+
+  function stopWebcam() {
+    running = false;
+    
+    if (webcam && webcam.webcam) {
+      const tracks = webcam.webcam.srcObject ? webcam.webcam.srcObject.getTracks() : [];
+      tracks.forEach(track => track.stop());
+    }
+    
+    elements.webcamContainer.innerHTML = '';
+    elements.predTop.innerText = '— System Stopped —';
+    elements.btnStop.disabled = true;
+    
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    
+    // Reset alert system
+    distractedStartTime = null;
+    alertSent = false;
+    updateAlertStatus('normal', 'Status: System stopped');
+    
+    updateStatus('Webcam stopped');
+  }
+
+  function stopSystem() {
+    stopWebcam();
+  }
+
+  // ===== INFERENCE LOOP =====
+  async function inferenceLoop(timestamp) {
+    if (!running) return;
+    
+    // FPS throttling
+    const fpsLimit = Number(elements.fps.value) || CONFIG.DEFAULT_FPS;
+    const msPerFrame = 1000 / fpsLimit;
+    
+    if (timestamp - lastFrameTime < msPerFrame) {
+      rafId = requestAnimationFrame(inferenceLoop);
+      return;
+    }
+    lastFrameTime = timestamp;
+    
+    try {
+      webcam.update();
+      await runPrediction();
+    } catch (err) {
+      console.error('Prediction error:', err);
+    }
+    
+    rafId = requestAnimationFrame(inferenceLoop);
+  }
+
+  async function runPrediction() {
+    if (!model || !webcam) return;
+    
+    try {
+      const predictions = await model.predict(webcam.canvas);
+      predictions.sort((a, b) => b.probability - a.probability);
+      
+      // Update UI
+      const topPrediction = predictions[0];
+      elements.predTop.innerText = `${topPrediction.className} — ${(topPrediction.probability * 100).toFixed(1)}%`;
+      
+      // Update all predictions
+      const children = labelContainer.childNodes;
+      for (let i = 0; i < children.length && i < predictions.length; i++) {
+        children[i].innerHTML = `${predictions[i].className}: ${(predictions[i].probability * 100).toFixed(1)}%`;
+      }
+      
+      // Find distracted probability
+      let distractedProb = 0;
+      for (const pred of predictions) {
+        if (pred.className.toLowerCase() === CONFIG.LABEL_DISTRACTED.toLowerCase()) {
+          distractedProb = pred.probability;
+          break;
+        }
+      }
+      
+      lastDistractedProb = distractedProb;
+      
+      // Alert logic
+      handleDistactionAlert(distractedProb);
+      
+      // Analytics tracking (only during active session)
+      if (sessionActive) {
+        trackAttention(distractedProb);
+      }
+      
+    } catch (err) {
+      console.error('Prediction error:', err);
+    }
+  }
+
+  // ===== DISTRACTION ALERT SYSTEM =====
+  function handleDistactionAlert(distractedProb) {
+    const now = Date.now();
+    
+    if (distractedProb >= CONFIG.THRESH) {
+      // User is distracted
+      if (distractedStartTime === null) {
+        distractedStartTime = now;
+        updateAlertStatus('warning', `Warning: Distracted ${(distractedProb * 100).toFixed(1)}% - Timer started`);
+      } else {
+        const distractedDuration = now - distractedStartTime;
+        const remainingMs = CONFIG.HOLD_MS - distractedDuration;
+        
+        if (distractedDuration >= CONFIG.HOLD_MS && !alertSent) {
+          // Send alert
+          sendAlert();
+          alertSent = true;
+          updateAlertStatus('alert', `ALERT SENT! Distracted for ${CONFIG.HOLD_MS/1000}s`);
+        } else if (!alertSent) {
+          updateAlertStatus('warning', 
+            `Warning: Distracted ${(distractedProb * 100).toFixed(1)}% for ${Math.floor(distractedDuration/1000)}s (${Math.ceil(remainingMs/1000)}s remaining)`);
+        }
+      }
+    } else {
+      // User is focused - reset timer
+      if (distractedStartTime !== null || alertSent) {
+        distractedStartTime = null;
+        alertSent = false;
+        updateAlertStatus('normal', `Status: Focused ${((1-distractedProb) * 100).toFixed(1)}% - Timer reset`);
+      } else {
+        updateAlertStatus('normal', `Status: Focused ${((1-distractedProb) * 100).toFixed(1)}%`);
+      }
+    }
+  }
+
+  function sendAlert() {
+    console.log('Alert triggered! User distracted for', CONFIG.HOLD_MS/1000, 'seconds');
+    updateStatus(`Alert! Distracted for ${CONFIG.HOLD_MS/1000} seconds`);
+  }
+  
+  // ===== SESSION MANAGEMENT =====
+  async function startSession() {
+    if (!model || !webcam) {
+      updateStatus('Please load the model first');
+      return;
+    }
+    
+    // Get session duration
+    const durationMinutes = parseInt(elements.sessionDuration.value) || 25;
+    sessionDurationMs = durationMinutes * 60 * 1000;
+    
+    // Reset analytics
+    resetAnalytics();
+    
+    // Start session
+    sessionActive = true;
+    sessionStartTime = Date.now();
+    sessionEndTime = sessionStartTime + sessionDurationMs;
+    analytics.sessionStart = sessionStartTime;
+    analytics.stateChangeTime = sessionStartTime;
+    
+    // Update UI
+    elements.btnStartSession.disabled = true;
+    elements.btnStopSession.disabled = false;
+    elements.btnStart.disabled = true;
+    elements.sessionDuration.disabled = true;
+    elements.distractionThreshold.disabled = true;
+    
+    // Start webcam if not running
+    if (!running) {
+      await startWebcam();
+    }
+    
+    // Start timer display
+    updateTimerDisplay();
+    sessionTimerInterval = setInterval(updateTimerDisplay, 1000);
+    
+    updateStatus('Focus session started! Stay focused...');
+  }
+  
+  function stopSession() {
+    if (!sessionActive) return;
+    
+    sessionActive = false;
+    analytics.sessionEnd = Date.now();
+    
+    // Stop timer
+    if (sessionTimerInterval) {
+      clearInterval(sessionTimerInterval);
+      sessionTimerInterval = null;
+    }
+    
+    // Finalize analytics
+    finalizeAnalytics();
+    
+    // Update UI
+    elements.btnStartSession.disabled = false;
+    elements.btnStopSession.disabled = true;
+    elements.btnViewReport.disabled = false;
+    elements.btnStart.disabled = false;
+    elements.sessionDuration.disabled = false;
+    elements.distractionThreshold.disabled = false;
+    elements.timerDisplay.classList.remove('running', 'ending');
+    
+    updateStatus('Session ended! Click "View Report" to see your analytics.');
+    
+    // Auto-show dashboard
+    setTimeout(() => showDashboard(), 500);
+  }
+  
+  function updateTimerDisplay() {
+    const now = Date.now();
+    const remaining = sessionEndTime - now;
+    
+    if (remaining <= 0) {
+      elements.timerDisplay.textContent = '00:00:00';
+      elements.timerDisplay.classList.remove('running');
+      stopSession();
+      return;
+    }
+    
+    const hours = Math.floor(remaining / 3600000);
+    const minutes = Math.floor((remaining % 3600000) / 60000);
+    const seconds = Math.floor((remaining % 60000) / 1000);
+    
+    elements.timerDisplay.textContent = 
+      `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    
+    // Visual feedback
+    elements.timerDisplay.classList.add('running');
+    if (remaining < 60000) { // Last minute
+      elements.timerDisplay.classList.add('ending');
+    }
+  }
+  
+  function resetAnalytics() {
+    analytics = {
+      sessionStart: null,
+      sessionEnd: null,
+      totalFocusedMs: 0,
+      totalDistractedMs: 0,
+      distractionCount: 0,
+      cumulativeDistractedMs: 0,
+      lastFocusedTime: null,
+      currentState: 'focused',
+      stateChangeTime: null,
+      distractionEvents: [],
+      focusStreaks: [],
+      attentionSnapshots: []
+    };
+  }
+  
+  // ===== ATTENTION TRACKING =====
+  function trackAttention(distractedProb) {
+    const now = Date.now();
+    const threshold = parseInt(elements.distractionThreshold.value) * 1000 || CONFIG.DISTRACTION_THRESHOLD_MS;
+    const isCurrentlyDistracted = distractedProb >= CONFIG.THRESH;
+    
+    // Record snapshot
+    analytics.attentionSnapshots.push({
+      timestamp: now,
+      isDistracted: isCurrentlyDistracted,
+      probability: distractedProb
+    });
+    
+    // State transition logic
+    if (isCurrentlyDistracted && analytics.currentState === 'focused') {
+      // Transition: Focused -> Distracted
+      const focusDuration = now - analytics.stateChangeTime;
+      analytics.focusStreaks.push({
+        startTime: analytics.stateChangeTime,
+        duration: focusDuration
+      });
+      analytics.totalFocusedMs += focusDuration;
+      
+      analytics.currentState = 'distracted';
+      analytics.stateChangeTime = now;
+      
+      // Check if we should reset cumulative (if was focused for 30+ seconds)
+      if (analytics.lastFocusedTime && (now - analytics.lastFocusedTime) >= CONFIG.CUMULATIVE_RESET_MS) {
+        analytics.cumulativeDistractedMs = 0; // Reset cumulative
+      }
+      
+    } else if (!isCurrentlyDistracted && analytics.currentState === 'distracted') {
+      // Transition: Distracted -> Focused
+      const distractedDuration = now - analytics.stateChangeTime;
+      
+      // Add to cumulative distraction time
+      analytics.cumulativeDistractedMs += distractedDuration;
+      analytics.totalDistractedMs += distractedDuration;
+      
+      // Check if cumulative reached threshold
+      if (analytics.cumulativeDistractedMs >= threshold) {
+        analytics.distractionCount++;
+        
+        // Record the distraction event
+        analytics.distractionEvents.push({
+          startTime: analytics.stateChangeTime,
+          duration: analytics.cumulativeDistractedMs,
+          avgProb: distractedProb,
+          isPeak: false
+        });
+        
+        // Reset cumulative after counting
+        analytics.cumulativeDistractedMs = 0;
+      }
+      
+      analytics.currentState = 'focused';
+      analytics.stateChangeTime = now;
+      analytics.lastFocusedTime = now;
+      
+    } else if (isCurrentlyDistracted && analytics.currentState === 'distracted') {
+      // Still distracted - update total time
+      const currentDistractedDuration = now - analytics.stateChangeTime;
+      // Don't add to totalDistractedMs yet, will add on state change
+      
+    } else if (!isCurrentlyDistracted && analytics.currentState === 'focused') {
+      // Still focused - update total time
+      const currentFocusedDuration = now - analytics.stateChangeTime;
+      // Don't add to totalFocusedMs yet, will add on state change
+    }
+  }
+  
+  function finalizeAnalytics() {
+    const now = Date.now();
+    
+    // Add final state duration
+    if (analytics.currentState === 'focused') {
+      const finalFocusDuration = now - analytics.stateChangeTime;
+      analytics.totalFocusedMs += finalFocusDuration;
+      analytics.focusStreaks.push({
+        startTime: analytics.stateChangeTime,
+        duration: finalFocusDuration
+      });
+    } else {
+      const finalDistractedDuration = now - analytics.stateChangeTime;
+      analytics.totalDistractedMs += finalDistractedDuration;
+      analytics.cumulativeDistractedMs += finalDistractedDuration;
+      
+      // Check if final cumulative reached threshold
+      const threshold = parseInt(elements.distractionThreshold.value) * 1000 || CONFIG.DISTRACTION_THRESHOLD_MS;
+      if (analytics.cumulativeDistractedMs >= threshold) {
+        analytics.distractionCount++;
+        analytics.distractionEvents.push({
+          startTime: analytics.stateChangeTime,
+          duration: analytics.cumulativeDistractedMs,
+          avgProb: lastDistractedProb,
+          isPeak: false
+        });
+      }
+    }
+    
+    // Mark peak distraction periods (top 3 longest)
+    if (analytics.distractionEvents.length > 0) {
+      const sorted = [...analytics.distractionEvents].sort((a, b) => b.duration - a.duration);
+      const top3 = sorted.slice(0, 3);
+      top3.forEach(event => {
+        const index = analytics.distractionEvents.findIndex(e => 
+          e.startTime === event.startTime && e.duration === event.duration
+        );
+        if (index >= 0) {
+          analytics.distractionEvents[index].isPeak = true;
+        }
+      });
+    }
+    
+    lastReportData = generateReport();
+  }
+  
+  // ===== REPORT GENERATION =====
+  function generateReport() {
+    const totalSessionMs = analytics.sessionEnd - analytics.sessionStart;
+    const attentionCapacity = totalSessionMs > 0 
+      ? ((analytics.totalFocusedMs / totalSessionMs) * 100).toFixed(1)
+      : 0;
+    const deviationRate = totalSessionMs > 0
+      ? ((analytics.totalDistractedMs / totalSessionMs) * 100).toFixed(1)
+      : 0;
+    
+    const avgFocusStreak = analytics.focusStreaks.length > 0
+      ? analytics.focusStreaks.reduce((sum, s) => sum + s.duration, 0) / analytics.focusStreaks.length
+      : 0;
+    
+    const longestFocusStreak = analytics.focusStreaks.length > 0
+      ? Math.max(...analytics.focusStreaks.map(s => s.duration))
+      : 0;
+    
+    return {
+      attentionCapacity,
+      deviationRate,
+      distractionCount: analytics.distractionCount,
+      sessionDuration: totalSessionMs,
+      totalFocusedMs: analytics.totalFocusedMs,
+      totalDistractedMs: analytics.totalDistractedMs,
+      avgFocusStreak,
+      longestFocusStreak,
+      distractionEvents: analytics.distractionEvents,
+      focusStreaks: analytics.focusStreaks
+    };
+  }
+  
+  // ===== DASHBOARD DISPLAY =====
+  function showDashboard() {
+    if (!lastReportData) {
+      updateStatus('No session data available. Complete a session first.');
+      return;
+    }
+    
+    const report = lastReportData;
+    
+    // Update stats
+    document.getElementById('statAttentionCapacity').textContent = report.attentionCapacity + '%';
+    document.getElementById('statDeviationRate').textContent = report.deviationRate + '%';
+    document.getElementById('statDistractionCount').textContent = report.distractionCount;
+    document.getElementById('statSessionDuration').textContent = formatDuration(report.sessionDuration);
+    
+    // Update summary
+    document.getElementById('summaryFocusedTime').textContent = formatDuration(report.totalFocusedMs);
+    document.getElementById('summaryDistractedTime').textContent = formatDuration(report.totalDistractedMs);
+    document.getElementById('summaryAvgFocus').textContent = formatDuration(report.avgFocusStreak);
+    document.getElementById('summaryLongestFocus').textContent = formatDuration(report.longestFocusStreak);
+    
+    // Update distraction list
+    const distractionList = document.getElementById('distractionList');
+    if (report.distractionEvents.length === 0) {
+      distractionList.innerHTML = '<p style="text-align: center; color: #666; padding: 20px;">No distraction events recorded! Perfect focus! 🎉</p>';
+    } else {
+      distractionList.innerHTML = report.distractionEvents.map((event, index) => {
+        const time = new Date(event.startTime);
+        const timeStr = time.toLocaleTimeString();
+        return `
+          <div class="distraction-item ${event.isPeak ? 'peak' : ''}">
+            <div>
+              <strong>${event.isPeak ? '🔴 Peak ' : ''}Distraction #${index + 1}</strong><br>
+              <span style="font-size: 0.85rem; color: #666;">${timeStr}</span>
+            </div>
+            <div style="text-align: right;">
+              <strong>${formatDuration(event.duration)}</strong><br>
+              <span style="font-size: 0.85rem; color: #666;">Cumulative</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+    
+    // Show dashboard
+    elements.dashboard.classList.add('active');
+    elements.dashboard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  
+  function closeDashboard() {
+    elements.dashboard.classList.remove('active');
+  }
+  
+  function downloadReport() {
+    if (!lastReportData) return;
+    
+    const report = lastReportData;
+    const sessionDate = new Date(analytics.sessionStart).toLocaleString();
+    
+    let reportText = `ATTENTION ANALYTICS REPORT\n`;
+    reportText += `=================================\n\n`;
+    reportText += `Session Date: ${sessionDate}\n`;
+    reportText += `Session Duration: ${formatDuration(report.sessionDuration)}\n\n`;
+    reportText += `KEY METRICS:\n`;
+    reportText += `- Attention Capacity: ${report.attentionCapacity}%\n`;
+    reportText += `- Deviation Rate: ${report.deviationRate}%\n`;
+    reportText += `- Distraction Events: ${report.distractionCount}\n`;
+    reportText += `- Total Focused Time: ${formatDuration(report.totalFocusedMs)}\n`;
+    reportText += `- Total Distracted Time: ${formatDuration(report.totalDistractedMs)}\n`;
+    reportText += `- Average Focus Streak: ${formatDuration(report.avgFocusStreak)}\n`;
+    reportText += `- Longest Focus Streak: ${formatDuration(report.longestFocusStreak)}\n\n`;
+    
+    if (report.distractionEvents.length > 0) {
+      reportText += `DISTRACTION EVENTS:\n`;
+      report.distractionEvents.forEach((event, index) => {
+        const time = new Date(event.startTime).toLocaleTimeString();
+        reportText += `${index + 1}. ${time} - Duration: ${formatDuration(event.duration)} ${event.isPeak ? '(Peak)' : ''}\n`;
+      });
+    }
+    
+    // Download as text file
+    const blob = new Blob([reportText], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `attention-report-${Date.now()}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    
+    updateStatus('Report downloaded!');
+  }
+  
+  function formatDuration(ms) {
+    const totalSeconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    
+    if (minutes === 0) {
+      return `${seconds}s`;
+    }
+    return `${minutes}m ${seconds}s`;
+  }
+
+  // ===== UI UPDATE FUNCTIONS =====
+  function updateStatus(message) {
+    elements.status.innerText = message;
+    console.log('Status:', message);
+  }
+
+  function updateAlertStatus(type, message) {
+    elements.alertStatus.className = `alert-status ${type}`;
+    elements.alertStatus.innerText = message;
+  }
+
+  // ===== INITIALIZATION =====
+  window.addEventListener('load', () => {
+    updateStatus('Ready to load model. Click "Load Model" to begin.');
+    
+    // Auto-initialize model for convenience
+    // Uncomment the line below to auto-load on page load:
+    // initModel();
+  });
+
+  // ===== ERROR HANDLING =====
+  window.addEventListener('error', (err) => {
+    console.error('Global error:', err);
+    updateStatus('An error occurred. Check console for details.');
+  });
+
+</script>
+</body>
+</html>

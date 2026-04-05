@@ -1,0 +1,478 @@
+# Focus Club — ESP32 (Wokwi) Part A
+# State machine + RGB LED + MPU6050 + Wi‑Fi/MQTT (publish FOCUS_ON/OFF, receive ALERT)
+
+import time, math, struct
+from machine import Pin, PWM, I2C
+
+# -------- SETTINGS --------
+USE_SENSOR      = True          # True: read MPU6050; False: mock timeline
+DEMO_DURATIONS  = True          # True: short timers for demo
+WIFI_SSID       = "Wokwi-GUEST"
+WIFI_PASS       = ""
+BROKER          = "broker.emqx.io"   # or "test.mosquitto.org"
+BROKER_PORT     = 1883
+STATE_TOPIC     = b"focusclub/state"
+CMD_TOPIC       = b"focusclub/cmd"
+
+PIN_R, PIN_G, PIN_B = 25, 26, 27     # RGB (common cathode) via 220–330 Ω
+I2C_SDA, I2C_SCL   = 21, 22          # MPU6050 I2C pins
+
+if DEMO_DURATIONS:
+    WORK_DURATION  = 30
+    BREAK_DURATION = 10
+else:
+    WORK_DURATION  = 25 * 60
+    BREAK_DURATION = 5  * 60
+
+# -------- LED --------
+pwm_r = PWM(Pin(PIN_R), freq=1000, duty=0)
+pwm_g = PWM(Pin(PIN_G), freq=1000, duty=0)
+pwm_b = PWM(Pin(PIN_B), freq=1000, duty=0)
+
+def _duty8(v): v=max(0,min(255,v)); return int(v*1023/255)
+def set_color(R,G,B):
+    pwm_r.duty(_duty8(R)); pwm_g.duty(_duty8(G)); pwm_b.duty(_duty8(B))
+BUZZER_PIN = 23
+buzzer = PWM(Pin(BUZZER_PIN), freq=2000, duty=0)
+
+def beep(freq=2000, ms=180, times=1):
+    for _ in range(times):
+        buzzer.freq(freq)
+        buzzer.duty(512)  # ~50% duty
+        time.sleep_ms(ms)
+        buzzer.duty(0)
+        time.sleep_ms(120)
+
+# -------- Wi‑Fi / MQTT --------
+wifi_ok=False
+mqtt=None
+
+def wifi_connect():
+    # Connect to Wokwi virtual AP
+    global wifi_ok
+    import network
+    print("Connecting WiFi", end="")
+    sta = network.WLAN(network.STA_IF)
+    sta.active(True)
+    sta.connect(WIFI_SSID, WIFI_PASS)
+    t0=time.ticks_ms()
+    while not sta.isconnected() and time.ticks_diff(time.ticks_ms(),t0)<15000:
+        print(".", end=""); time.sleep(0.1)
+    wifi_ok = sta.isconnected()
+    print(" OK" if wifi_ok else " FAIL")
+
+def on_msg(topic, msg):
+    print("MQTT RX:", topic, msg)  # debug
+    if topic == CMD_TOPIC and msg == b"ALERT":
+        beep(freq=2200, ms=180, times=2)  # short alert
+        for _ in range(3):
+            set_color(0,0,255); time.sleep(0.25)
+            set_color(0,0,0);   time.sleep(0.2)
+
+
+def mqtt_connect():
+    # Import either umqtt.simple (preferred) or umqttsimple (fallback)
+    global mqtt
+    if not wifi_ok: return
+    try:
+        from umqtt.simple import MQTTClient
+    except:
+        from umqttsimple import MQTTClient  # fallback if bundled that way
+    try:
+        mqtt = MQTTClient("focus-esp32-%d"%time.ticks_ms(), BROKER, port=BROKER_PORT)
+        mqtt.set_callback(on_msg)
+        mqtt.connect()
+        mqtt.subscribe(CMD_TOPIC)
+        print("MQTT connected; sub:", CMD_TOPIC)
+    except Exception as e:
+        print("MQTT connect err:", e); mqtt=None
+
+def publish_state(msg_b):
+    if mqtt:
+        try: mqtt.publish(STATE_TOPIC, msg_b)
+        except Exception as e: print("MQTT pub err:", e)
+
+# -------- MPU6050 (inline) --------
+class MPU6050:
+    ADDR=0x68; REG_PWR=0x6B; REG_AXH=0x3B
+    def __init__(self,i2c,addr=ADDR):
+        self.i2c=i2c; self.addr=addr
+        self.i2c.writeto_mem(self.addr,self.REG_PWR,b'\x00')
+        time.sleep_ms(50)
+    def _read6(self):
+        d=self.i2c.readfrom_mem(self.addr,self.REG_AXH,6)
+        import struct
+        return struct.unpack('>hhh', d)
+    def accel_g(self):
+        ax,ay,az=self._read6()
+        return ax/16384.0, ay/16384.0, az/16384.0
+
+if USE_SENSOR:
+    i2c=I2C(0, sda=Pin(I2C_SDA), scl=Pin(I2C_SCL), freq=400000)
+    imu=MPU6050(i2c)
+
+_last_mag=1.0; _tap_cd=0
+def read_gesture_sensor():
+    global _last_mag, _tap_cd
+    ax,ay,az = imu.accel_g()
+    mag = (ax*ax+ay*ay+az*az)**0.5
+    now=time.ticks_ms()
+    tap=False
+    if time.ticks_diff(now,_tap_cd)>300 and (mag - _last_mag) > 0.5:
+        tap=True; _tap_cd=now
+    _last_mag=mag
+    if abs(az)>=abs(ax) and abs(az)>=abs(ay) and az>0.6: pose="work"
+    elif abs(ay)>=abs(ax) and abs(ay)>=abs(az) and ay>0.6: pose="break"
+    else: pose="idle"
+    return "tap" if tap else pose
+
+_demo=[("work",10),("tap",2),("tap",2),("break",8),("idle",6)]
+_di=0; _dt0=time.time()
+def read_gesture_mock():
+    global _di,_dt0
+    lab,dur=_demo[_di]
+    if time.time()-_dt0>dur:
+        _di=(_di+1)%len(_demo); _dt0=time.time()
+        lab,dur=_demo[_di]
+    return lab
+
+get_gesture = read_gesture_sensor if USE_SENSOR else read_gesture_mock
+
+# -------- State machine --------
+IDLE, WORK, BREAK, PAUSED = 0,1,2,3
+state=IDLE; prev=IDLE; t_end=0; store=0
+
+def enter(new):
+    global state,t_end,prev
+    state=new
+    if state==IDLE:
+        set_color(0,0,0)
+    elif state==WORK:
+        t_end=time.time()+WORK_DURATION
+        set_color(255,0,0)
+        publish_state(b"FOCUS_ON")
+    elif state==BREAK:
+        t_end=time.time()+BREAK_DURATION
+        set_color(0,255,0)
+        publish_state(b"FOCUS_OFF")
+    elif state==PAUSED:
+        publish_state(b"FOCUS_OFF")
+
+def pulse_paused():
+    set_color(0,0,160)
+    if mqtt:
+        try: mqtt.check_msg()
+        except: pass
+    time.sleep(0.3)
+    set_color(0,0,0)
+    if mqtt:
+        try: mqtt.check_msg()
+        except: pass
+    time.sleep(0.25)
+
+
+# -------- Boot --------
+beep(freq=1500, ms=250, times=1)
+print("Focus Club Part-A | sensor:", USE_SENSOR, "| demo:", DEMO_DURATIONS)
+wifi_connect(); mqtt_connect()
+enter(IDLE)
+
+last=""; t0=time.time()
+try:
+    while True:
+        if mqtt:
+            try: mqtt.check_msg()
+            except: pass
+
+        g = get_gesture()
+        if g!=last: last=g; t0=time.time()
+        if time.time()-t0 < 1.0:
+            time.sleep(0.02); continue
+
+        if state==IDLE:
+            if g=="work": enter(WORK)
+            elif g=="break": enter(BREAK)
+
+        elif state==WORK:
+            set_color(255,0,0)
+            if g=="tap":
+                prev=WORK; store=max(0, int(t_end-time.time())); enter(PAUSED)
+            elif time.time()>=t_end:
+                enter(IDLE)
+
+        elif state==BREAK:
+            set_color(0,255,0)
+            if g=="tap":
+                prev=BREAK; store=max(0, int(t_end-time.time())); enter(PAUSED)
+            elif time.time()>=t_end:
+                enter(IDLE)
+
+        elif state==PAUSED:
+            pulse_paused()
+            if g=="tap":
+                if prev==WORK: t_end=time.time()+store; enter(WORK)
+                elif prev==BREAK: t_end=time.time()+store; enter(BREAK)
+            elif g=="idle":
+                enter(IDLE)
+
+        time.sleep(0.02)
+except KeyboardInterrupt:
+    set_color(0,0,0)
+
+
+# from machine import Pin, PWM
+# import time
+
+# r=PWM(Pin(25), freq=1000); g=PWM(Pin(26), freq=1000); b=PWM(Pin(27), freq=1000)
+# def duty8(v): 
+#     v=max(0,min(255,v)); return int(v*1023/255)
+# def set_color(R,G,B):
+#     r.duty(duty8(R)); g.duty(duty8(G)); b.duty(duty8(B))
+
+# # Quick color cycle test
+# for (R,G,B) in [(255,0,0),(0,255,0),(0,0,255),(255,255,255),(0,0,0)]:
+#     set_color(R,G,B)
+#     print("LED test:", R, G, B)
+#     time.sleep(1)
+
+
+
+
+# # Focus Club - Single-file ESP32 MicroPython (Wokwi)
+# # Includes: MPU6050 helper + Pomodoro state machine + RGB LED + optional MQTT
+
+# import time, math, struct, sys
+# from machine import Pin, PWM, I2C
+
+# # ===================== USER SETTINGS =====================
+# USE_SENSOR = True         # True = read MPU6050 in Wokwi; False = use mock timeline
+# DEMO_DURATIONS = True       # True = short durations for demo; False = 25/5 minutes
+# ENABLE_WIFI = False         # True = connect Wokwi-GUEST
+# ENABLE_MQTT = False         # True = publish FOCUS_ON/OFF to broker
+
+# SSID = "Wokwi-GUEST"
+# PASS = ""
+# MQTT_BROKER = "test.mosquitto.org"
+# MQTT_TOPIC = b"focusclub/state"
+
+# # Durations
+# if DEMO_DURATIONS:
+#     WORK_DURATION  = 30      # seconds (demo)
+#     BREAK_DURATION = 10      # seconds (demo)
+# else:
+#     WORK_DURATION  = 25 * 60 # 25 minutes
+#     BREAK_DURATION = 5  * 60 # 5 minutes
+
+# # GPIO map for RGB LED (common cathode)
+# PIN_R, PIN_G, PIN_B = 25, 26, 27
+
+# # I2C map (ESP32 defaults)
+# I2C_SDA, I2C_SCL = 21, 22
+
+# # ===================== RGB LED =====================
+# pwm_r = PWM(Pin(PIN_R), freq=1000, duty=0)
+# pwm_g = PWM(Pin(PIN_G), freq=1000, duty=0)
+# pwm_b = PWM(Pin(PIN_B), freq=1000, duty=0)
+
+# def _duty8_to_10(v):  # 0..255 -> 0..1023
+#     if v < 0: v = 0
+#     if v > 255: v = 255
+#     return int(v * 1023 / 255)
+
+# def set_color(r, g, b):
+#     pwm_r.duty(_duty8_to_10(r))
+#     pwm_g.duty(_duty8_to_10(g))
+#     pwm_b.duty(_duty8_to_10(b))
+
+# # ===================== OPTIONAL WIFI/MQTT =====================
+# wifi_ok = False
+# mqtt = None
+
+# def wifi_connect():
+#     global wifi_ok
+#     if not ENABLE_WIFI:
+#         return
+#     import network
+#     sta = network.WLAN(network.STA_IF)
+#     sta.active(True)
+#     if not sta.isconnected():
+#         sta.connect(SSID, PASS)
+#         t0 = time.ticks_ms()
+#         while not sta.isconnected() and time.ticks_diff(time.ticks_ms(), t0) < 15000:
+#             time.sleep(0.2)
+#     wifi_ok = sta.isconnected()
+#     if wifi_ok:
+#         print("WiFi:", sta.ifconfig())
+
+# def mqtt_connect():
+#     global mqtt
+#     if not (ENABLE_WIFI and ENABLE_MQTT and wifi_ok):
+#         return
+#     try:
+#         from umqttsimple import MQTTClient
+#         mqtt = MQTTClient(client_id=b"focus-%d" % time.ticks_ms(), server=MQTT_BROKER, port=1883)
+#         mqtt.connect()
+#         print("MQTT connected")
+#     except Exception as e:
+#         print("MQTT connect failed:", e)
+#         mqtt = None
+
+# def publish_state(msg_b):
+#     if mqtt:
+#         try: mqtt.publish(MQTT_TOPIC, msg_b)
+#         except Exception as e: print("MQTT publish err:", e)
+
+# # ===================== MPU6050 (inline helper) =====================
+# class MPU6050:
+#     ADDR = 0x68
+#     REG_PWR_MGMT_1   = 0x6B
+#     REG_ACCEL_XOUT_H = 0x3B
+#     def __init__(self, i2c: I2C, addr: int = ADDR):
+#         self.i2c  = i2c
+#         self.addr = addr
+#         self.i2c.writeto_mem(self.addr, self.REG_PWR_MGMT_1, b'\x00')
+#         time.sleep_ms(50)
+#     def _read16s(self, reg):
+#         data = self.i2c.readfrom_mem(self.addr, reg, 6)
+#         x = struct.unpack('>hhh', data)
+#         return x
+#     def accel_raw(self):
+#         ax, ay, az = self._read16s(self.REG_ACCEL_XOUT_H)
+#         return ax, ay, az
+#     def accel_g(self):
+#         ax, ay, az = self.accel_raw()
+#         return ax/16384.0, ay/16384.0, az/16384.0
+
+# # ===================== GESTURE INPUT (sensor or mock) =====================
+# if USE_SENSOR:
+#     i2c = I2C(0, sda=Pin(I2C_SDA), scl=Pin(I2C_SCL), freq=400000)
+#     mpu = MPU6050(i2c)
+
+# _last_mag =0
+# _tap_cooldown_ms = 0
+
+# def read_gesture_sensor():
+#     global _last_mag, _tap_cooldown_ms
+#     ax, ay, az = mpu.accel_g()
+#     mag = math.sqrt(ax*ax + ay*ay + az*az)
+#     now = time.ticks_ms()
+#     tap = False
+#     if time.ticks_diff(now, _tap_cooldown_ms) > 300:
+#         if mag - _last_mag > 0.6:  # spike threshold
+#             tap = True
+#             _tap_cooldown_ms = now
+#     _last_mag = mag
+#     # Orientation mapping
+#     if abs(az) >= abs(ax) and abs(az) >= abs(ay) and az > 0.6:
+#         pose = "work"
+#     elif abs(ay) >= abs(ax) and abs(ay) >= abs(az) and ay > 0.6:
+#         pose = "break"
+#     else:
+#         pose = "idle"
+#     return "tap" if tap else pose
+
+# # Mock timeline for demo: sequence of labels with dwell times
+# _demo_seq = [("work", 10), ("tap", 2), ("tap", 2), ("break", 8), ("idle", 6)]
+# _demo_i = 0
+# _demo_t0 = time.time()
+# def read_gesture_mock():
+#     global _demo_i, _demo_t0
+#     label, dur = _demo_seq[_demo_i]
+#     if time.time() - _demo_t0 > dur:
+#         _demo_i = (_demo_i + 1) % len(_demo_seq)
+#         _demo_t0 = time.time()
+#         label, dur = _demo_seq[_demo_i]
+#     return label
+
+# get_gesture = read_gesture_sensor if USE_SENSOR else read_gesture_mock
+
+# # ===================== STATE MACHINE =====================
+# IDLE, WORK, BREAK, PAUSED = 0, 1, 2, 3
+# state = IDLE
+# prev_state = IDLE
+# t_end = 0
+# time_left_store = 0
+
+# def enter_state(new_state):
+#     global state, t_end, prev_state
+#     state = new_state
+#     if state == IDLE:
+#         set_color(0, 0, 0)
+#     elif state == WORK:
+#         t_end = time.time() + WORK_DURATION
+#         set_color(255, 0, 0)     # red
+#         publish_state(b"FOCUS_ON")
+#     elif state == BREAK:
+#         t_end = time.time() + BREAK_DURATION
+#         set_color(0, 255, 0)     # green
+#         publish_state(b"FOCUS_OFF")
+#     elif state == PAUSED:
+#         publish_state(b"FOCUS_OFF")
+
+# def pulse_paused():
+#     set_color(0, 0, 140)
+#     time.sleep(0.35)
+#     set_color(0, 0, 0)
+#     time.sleep(0.25)
+
+# # ===================== BOOT =====================
+# print("Focus Club single-file | Sensor:", USE_SENSOR, "| Demo:", DEMO_DURATIONS)
+# if ENABLE_WIFI:
+#     wifi_connect()
+#     if ENABLE_MQTT:
+#         mqtt_connect()
+# enter_state(IDLE)
+
+# # ===================== LOOP =====================
+# last_gesture = ""
+# stable_t0 = time.time()
+
+# while True:
+#     g = get_gesture()
+
+#     # 1s stability filter
+#     if g != last_gesture:
+#         last_gesture = g
+#         stable_t0 = time.time()
+#     if time.time() - stable_t0 < 1.0:
+#         time.sleep(0.02)
+#         continue
+
+#     # State transitions
+#     if state == IDLE:
+#         if g == "work":
+#             enter_state(WORK)
+#         elif g == "break":
+#             enter_state(BREAK)
+
+#     elif state == WORK:
+#         set_color(255, 0, 0)
+#         if g == "tap":
+#             prev_state = WORK
+#             time_left_store = max(0, int(t_end - time.time()))
+#             enter_state(PAUSED)
+#         elif time.time() >= t_end:
+#             enter_state(IDLE)
+
+#     elif state == BREAK:
+#         set_color(0, 255, 0)
+#         if g == "tap":
+#             prev_state = BREAK
+#             time_left_store = max(0, int(t_end - time.time()))
+#             enter_state(PAUSED)
+#         elif time.time() >= t_end:
+#             enter_state(IDLE)
+
+#     elif state == PAUSED:
+#         pulse_paused()
+#         if g == "tap":
+#             if prev_state == WORK:
+#                 t_end = time.time() + time_left_store
+#                 enter_state(WORK)
+#             elif prev_state == BREAK:
+#                 t_end = time.time() + time_left_store
+#                 enter_state(BREAK)
+#         elif g == "idle":
+#             enter_state(IDLE)
+
+#     time.sleep(0.02)

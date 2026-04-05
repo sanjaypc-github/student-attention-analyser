@@ -1,0 +1,167 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Real-time Webcam-status classification</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 18px; }
+    #controls { margin-bottom: 12px; }
+    #webcam-container canvas { border-radius:8px; border:1px solid #ccc; }
+    #predTop { font-weight:700; margin:8px 0; font-size:1.1rem; }
+    #label-container div { margin:4px 0; }
+    .small { color:#666; font-size:0.9rem; }
+  </style>
+</head>
+<body>
+  <h2>Real-time Webcam Classification</h2>
+
+  <div id="controls">
+    <label>Model folder URL (relative) <input id="modelPath" value="./my_model/" style="width:260px"></label>
+    <button id="btnInit">Load Model</button>
+    <button id="btnStart" disabled>Start</button>
+    <button id="btnStop" disabled>Stop</button>
+    <label class="small">FPS limit: <input id="fps" type="number" min="0" max="30" value="10" style="width:58px"></label>
+    <label class="small">Top K: <input id="topk" type="number" min="1" max="10" value="3" style="width:58px"></label>
+  </div>
+
+  <div id="status" class="small">Model not loaded.</div>
+
+  <div id="main" style="display:flex; gap:18px; margin-top:12px; align-items:flex-start;">
+    <div id="webcam-container"></div>
+
+    <div style="min-width:220px;">
+      <div id="predTop">—</div>
+      <div id="label-container"></div>
+      <div id="raw" class="small" style="margin-top:8px;"></div>
+    </div>
+  </div>
+
+<script type="text/javascript">
+  // Using Teachable Machine Image library (tmImage)
+  let model, webcam, labelContainer, maxPredictions;
+  let rafId = null;
+  let running = false;
+  let lastFrameTime = 0;
+
+  const btnInit = document.getElementById('btnInit');
+  const btnStart = document.getElementById('btnStart');
+  const btnStop  = document.getElementById('btnStop');
+  const statusEl = document.getElementById('status');
+  const fpsInput  = document.getElementById('fps');
+  const topkInput = document.getElementById('topk');
+  const modelPathInput = document.getElementById('modelPath');
+
+  btnInit.addEventListener('click', initModel);
+  btnStart.addEventListener('click', start);
+  btnStop.addEventListener('click', stop);
+
+  async function initModel(){
+    const URL = modelPathInput.value.trim() || './my_model/';
+    const modelURL = URL + 'model.json';
+    const metadataURL = URL + 'metadata.json';
+    statusEl.innerText = 'Loading model...';
+    try {
+      model = await tmImage.load(modelURL, metadataURL);
+      maxPredictions = model.getTotalClasses();
+      // create webcam instance (width, height, flip)
+      webcam = new tmImage.Webcam(480, 360, true); // you can change resolution
+      await webcam.setup(); // request webcam permission when starting webcam.play()
+      // we don't call webcam.play() here until Start is clicked
+      // prepare labels UI
+      const container = document.getElementById('label-container');
+      container.innerHTML = '';
+      for (let i = 0; i < maxPredictions; i++) {
+        const div = document.createElement('div');
+        div.innerText = '...';
+        container.appendChild(div);
+      }
+      labelContainer = container;
+      statusEl.innerText = `Model loaded — ${maxPredictions} classes. Click Start to run webcam.`;
+      btnStart.disabled = false;
+      btnInit.disabled = true;
+    } catch (err) {
+      console.error(err);
+      statusEl.innerText = 'Failed to load model. Check console and model path.';
+    }
+  }
+
+  async function start(){
+    if (!model || !webcam) { statusEl.innerText = 'Model not loaded'; return; }
+    try {
+      await webcam.play();
+      document.getElementById('webcam-container').appendChild(webcam.canvas);
+      running = true;
+      btnStart.disabled = true;
+      btnStop.disabled = false;
+      statusEl.innerText = 'Running...';
+      lastFrameTime = performance.now();
+      loop();
+    } catch (err) {
+      console.error('Webcam start error:', err);
+      statusEl.innerText = 'Webcam start error. Allow camera access and retry.';
+    }
+  }
+
+  function stop(){
+    running = false;
+    if (webcam && webcam.webcam) {
+      const tracks = webcam.webcam.srcObject ? webcam.webcam.srcObject.getTracks() : [];
+      tracks.forEach(t => t.stop());
+    }
+    // remove canvas from DOM (optional)
+    const wrapper = document.getElementById('webcam-container');
+    wrapper.innerHTML = '';
+    btnStart.disabled = false;
+    btnStop.disabled = true;
+    statusEl.innerText = 'Stopped.';
+    if (rafId) cancelAnimationFrame(rafId);
+  }
+
+  async function loop(timestamp){
+    if (!running) return;
+    // FPS throttle
+    const fpsLimit = Number(fpsInput.value) || 0;
+    const msPerFrame = fpsLimit > 0 ? (1000/fpsLimit) : 0;
+    if (timestamp - lastFrameTime < msPerFrame) {
+      rafId = requestAnimationFrame(loop);
+      return;
+    }
+    lastFrameTime = timestamp;
+
+    webcam.update(); // update the frame
+    await predict();
+
+    rafId = requestAnimationFrame(loop);
+  }
+
+  async function predict(){
+    // tmImage.predict returns an array of {className, probability}
+    try {
+      const prediction = await model.predict(webcam.canvas);
+      // sort by probability desc
+      prediction.sort((a,b)=>b.probability - a.probability);
+      // top1
+      const topk = Math.max(1, Math.min(10, Number(topkInput.value) || 3));
+      const top = prediction[0];
+      document.getElementById('predTop').innerText = `${top.className} — ${(top.probability*100).toFixed(1)}%`;
+      // fill list
+      const children = labelContainer.childNodes;
+      for (let i=0;i<children.length;i++){
+        if (i < prediction.length) {
+          children[i].innerHTML = `${prediction[i].className}: ${(prediction[i].probability*100).toFixed(2)}%`;
+        } else children[i].innerHTML = '';
+      }
+      document.getElementById('raw').innerText = `Showing top ${topk}. Use FPS limit to reduce CPU usage.`;
+    } catch (err) {
+      console.error('Predict error:', err);
+      statusEl.innerText = 'Prediction error (see console).';
+    }
+  }
+
+  // If you want to auto-load on page open, uncomment next line:
+  // window.addEventListener('load', initModel);
+</script>
+</body>
+</html>
